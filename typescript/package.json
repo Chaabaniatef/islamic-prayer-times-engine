@@ -1,0 +1,25 @@
+{
+  "name": "islamic-prayer-times-engine",
+  "version": "2.0.0",
+  "description": "Dependency-free Islamic prayer times calculator (24 methods, IANA time zones, high latitudes, altitude).",
+  "license": "MIT",
+  "main": "dist/prayerEngine.js",
+  "types": "dist/prayerEngine.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc",
+    "example": "tsc && node dist/example.js",
+    "prepare": "tsc"
+  },
+  "keywords": ["islam", "prayer", "salat", "adhan", "prayer-times"],
+  "engines": { "node": ">=14" },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Chaabaniatef/islamic-prayer-times-engine.git",
+    "directory": "typescript"
+  }
+}

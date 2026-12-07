@@ -91,6 +91,8 @@ class Parameters:
         maghrib_angle: Optional[float] = None,  # méthodes chiites (Tehran 4,5°, Jafari 4°)
         midnight_mode: str = "standard",  # "standard" (coucher->lever) ou "jafari" (coucher->Fajr)
         rounding: Rounding = Rounding.NEAREST,
+        twilight_dip: bool = False,  # l'altitude abaisse aussi les angles de Fajr/Icha (pratique de l'INM)
+        elevation_ref: float = 0.0,  # altitude (m) déjà prise en compte par les marges du préréglage
     ):
         self.fajr_angle = fajr_angle
         self.isha_angle = isha_angle
@@ -105,6 +107,8 @@ class Parameters:
         self.maghrib_angle = maghrib_angle
         self.midnight_mode = midnight_mode
         self.rounding = rounding
+        self.twilight_dip = twilight_dip
+        self.elevation_ref = elevation_ref
 
 
 P = Parameters
@@ -114,7 +118,9 @@ class Presets:
     # Tunisie : aligné sur l'Institut National de la Météorologie (meteo.tn).
     # Dohr = midi solaire + 7 min ; Maghreb = coucher + 2,5 min ; les demi-minutes
     # de Fajr (-0,5) et d'Icha (+0,5) reproduisent l'arrondi de l'INM.
-    TUNISIA = P(18.0, 18.0, None, 1, 7, 2.5, -0.5, 0.5)
+    # Marges calées sur Tunis (12 m) ; au-dessus, l'INM abaisse l'horizon ET les angles
+    # de Fajr/Icha de 0,0347 x (racine(h) - racine(12)) degrés : passer elevation=h.
+    TUNISIA = P(18.0, 18.0, None, 1, 7, 2.5, -0.5, 0.5, twilight_dip=True, elevation_ref=12.0)
     UMM_AL_QURA = P(18.5, None, 90)
     UMM_AL_QURA_RAMADAN = P(18.5, None, 120)
     EGYPT = P(19.5, 17.5)
@@ -276,7 +282,10 @@ class PrayerEngine:
         noon = noon_at(noon_at(12.0))
 
         # Lever et coucher : -0,833° (réfraction + demi-diamètre), abaissé avec l'altitude
-        horizon = -0.833 - 0.0347 * math.sqrt(self.elevation)
+        # dip : abaissement de l'horizon dû à l'altitude, au-delà de l'altitude de référence
+        dip = 0.0347 * max(0.0, math.sqrt(self.elevation) - math.sqrt(max(0.0, p.elevation_ref)))
+        tw = dip if p.twilight_dip else 0.0
+        horizon = -0.833 - dip
         sunrise = event(horizon, -1, noon - 6.0)
         sunset = event(horizon, +1, noon + 6.0)
         if sunrise is None or sunset is None:
@@ -302,16 +311,16 @@ class PrayerEngine:
             return k * night
 
         # Fajr
-        fajr = event(-p.fajr_angle, -1, noon - 7.0)
-        port = portion(p.fajr_angle)
+        fajr = event(-(p.fajr_angle + tw), -1, noon - 7.0)
+        port = portion(p.fajr_angle + tw)
         if port is not None and (fajr is None or sunrise - fajr > port):
             fajr = sunrise - port
 
         # Maghreb (au coucher, ou par angle pour les méthodes chiites)
         maghrib = sunset
         if p.maghrib_angle is not None:
-            maghrib = event(-p.maghrib_angle, +1, noon + 6.5)
-            port = portion(p.maghrib_angle)
+            maghrib = event(-(p.maghrib_angle + tw), +1, noon + 6.5)
+            port = portion(p.maghrib_angle + tw)
             if port is not None and (maghrib is None or maghrib - sunset > port):
                 maghrib = sunset + port
 
@@ -321,8 +330,8 @@ class PrayerEngine:
             if maghrib is not None:
                 isha = maghrib + (p.maghrib_buffer + p.isha_interval) / 60.0
         else:
-            isha = event(-p.isha_angle, +1, noon + 7.0)
-            port = portion(p.isha_angle)
+            isha = event(-(p.isha_angle + tw), +1, noon + 7.0)
+            port = portion(p.isha_angle + tw)
             if port is not None and (isha is None or isha - sunset > port):
                 isha = sunset + port
 

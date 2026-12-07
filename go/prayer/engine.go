@@ -59,15 +59,19 @@ type Parameters struct {
 	MaghribAngle  *float64 // méthodes chiites (Tehran 4,5°, Jafari 4°)
 	MidnightMode  string   // "standard" (défaut) ou "jafari"
 	Rounding      Rounding // "" = nearest
+	TwilightDip   bool     // l'altitude abaisse aussi les angles de Fajr/Icha (pratique de l'INM)
+	ElevationRef  float64  // altitude (m) déjà prise en compte par les marges du préréglage
 }
 
 func ptrFloat(f float64) *float64 { return &f }
 
 // PresetTunisia est aligné sur l'Institut National de la Météorologie (meteo.tn) :
 // Dohr = midi solaire + 7 min ; Maghreb = coucher + 2,5 min ; les demi-minutes de
-// Fajr (-0,5) et d'Icha (+0,5) reproduisent l'arrondi de l'INM.
+// Fajr (-0,5) et d'Icha (+0,5) reproduisent l'arrondi de l'INM. Marges calées sur Tunis (12 m) ;
+// au-dessus, l'INM abaisse l'horizon ET les angles de Fajr/Icha de 0,0347 x (racine(h) - racine(12))
+// degrés : renseigner PrayerEngine.Elevation.
 var (
-	PresetTunisia          = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(18), AsrFactor: 1, DhuhrBuffer: 7, MaghribBuffer: 2.5, FajrBuffer: -0.5, IshaBuffer: 0.5}
+	PresetTunisia          = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(18), AsrFactor: 1, DhuhrBuffer: 7, MaghribBuffer: 2.5, FajrBuffer: -0.5, IshaBuffer: 0.5, TwilightDip: true, ElevationRef: 12}
 	PresetUmmAlQura        = Parameters{FajrAngle: 18.5, IshaInterval: ptrFloat(90), AsrFactor: 1}
 	PresetUmmAlQuraRamadan = Parameters{FajrAngle: 18.5, IshaInterval: ptrFloat(120), AsrFactor: 1}
 	PresetEgypt            = Parameters{FajrAngle: 19.5, IshaAngle: ptrFloat(17.5), AsrFactor: 1}
@@ -279,7 +283,13 @@ func (pe *PrayerEngine) Calculate(lat, lng, tz float64, targetDate time.Time) Ti
 	values := map[string]float64{"dhuhr": noon + p.DhuhrBuffer/60.0}
 
 	// Lever et coucher : -0,833° (réfraction + demi-diamètre), abaissé avec l'altitude
-	horizon := -0.833 - 0.0347*math.Sqrt(math.Max(0, pe.Elevation))
+	// dip : abaissement de l'horizon dû à l'altitude, au-delà de l'altitude de référence
+	dip := 0.0347 * math.Max(0, math.Sqrt(math.Max(0, pe.Elevation))-math.Sqrt(math.Max(0, p.ElevationRef)))
+	tw := 0.0
+	if p.TwilightDip {
+		tw = dip
+	}
+	horizon := -0.833 - dip
 	sunrise, okRise := event(horizon, -1, noon-6.0)
 	sunset, okSet := event(horizon, +1, noon+6.0)
 	okSun := okRise && okSet
@@ -328,8 +338,8 @@ func (pe *PrayerEngine) Calculate(lat, lng, tz float64, targetDate time.Time) Ti
 	}
 
 	// Fajr
-	fajr, okF := event(-p.FajrAngle, -1, noon-7.0)
-	if port, ok := portion(p.FajrAngle); ok && (!okF || sunrise-fajr > port) {
+	fajr, okF := event(-(p.FajrAngle + tw), -1, noon-7.0)
+	if port, ok := portion(p.FajrAngle + tw); ok && (!okF || sunrise-fajr > port) {
 		fajr, okF = sunrise-port, true
 	}
 	if okF {
@@ -340,8 +350,8 @@ func (pe *PrayerEngine) Calculate(lat, lng, tz float64, targetDate time.Time) Ti
 	// Maghreb (au coucher, ou par angle pour les méthodes chiites)
 	maghrib, okM := sunset, okSun
 	if p.MaghribAngle != nil {
-		maghrib, okM = event(-*p.MaghribAngle, +1, noon+6.5)
-		if port, ok := portion(*p.MaghribAngle); ok && (!okM || maghrib-sunset > port) {
+		maghrib, okM = event(-(*p.MaghribAngle + tw), +1, noon+6.5)
+		if port, ok := portion(*p.MaghribAngle + tw); ok && (!okM || maghrib-sunset > port) {
 			maghrib, okM = sunset+port, true
 		}
 	}
@@ -359,6 +369,7 @@ func (pe *PrayerEngine) Calculate(lat, lng, tz float64, targetDate time.Time) Ti
 		if p.IshaAngle != nil {
 			ishaAngle = *p.IshaAngle
 		}
+		ishaAngle += tw
 		isha, okI := event(-ishaAngle, +1, noon+7.0)
 		if port, ok := portion(ishaAngle); ok && (!okI || isha-sunset > port) {
 			isha, okI = sunset+port, true

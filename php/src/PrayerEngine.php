@@ -52,6 +52,8 @@ class Parameters {
         public ?float $maghribAngle = null,   // méthodes chiites (Tehran 4,5°, Jafari 4°)
         public string $midnightMode = 'standard', // 'standard' ou 'jafari'
         public string $rounding = Rounding::NEAREST,
+        public bool $twilightDip = false,     // l'altitude abaisse aussi les angles de Fajr/Icha (pratique de l'INM)
+        public float $elevationRef = 0.0,     // altitude (m) déjà prise en compte par les marges du préréglage
     ) {}
 }
 
@@ -59,7 +61,9 @@ class Presets {
     // Tunisie : aligné sur l'Institut National de la Météorologie (meteo.tn).
     // Dohr = midi solaire + 7 min ; Maghreb = coucher + 2,5 min ; les demi-minutes de Fajr (-0,5)
     // et d'Icha (+0,5) reproduisent l'arrondi de l'INM.
-    public static function TUNISIA(): Parameters { return new Parameters(18.0, 18.0, null, 1, 7, 2.5, -0.5, 0.5); }
+    // Marges calées sur Tunis (12 m) ; au-dessus, l'INM abaisse l'horizon ET les angles de
+    // Fajr/Icha de 0,0347 x (racine(h) - racine(12)) degrés : passer $elevation.
+    public static function TUNISIA(): Parameters { return new Parameters(18.0, 18.0, null, 1, 7, 2.5, -0.5, 0.5, twilightDip: true, elevationRef: 12.0); }
     public static function UMM_AL_QURA(): Parameters { return new Parameters(18.5, null, 90); }
     public static function UMM_AL_QURA_RAMADAN(): Parameters { return new Parameters(18.5, null, 120); }
     public static function EGYPT(): Parameters { return new Parameters(19.5, 17.5); }
@@ -215,7 +219,10 @@ class PrayerEngine {
         $noon = $noonAt($noonAt(12.0));
 
         // Lever et coucher : -0,833° (réfraction + demi-diamètre), abaissé avec l'altitude
-        $horizon = -0.833 - 0.0347 * sqrt($this->elevation);
+        // dip : abaissement de l'horizon dû à l'altitude, au-delà de l'altitude de référence
+        $dip = 0.0347 * max(0.0, sqrt($this->elevation) - sqrt(max(0.0, $p->elevationRef)));
+        $tw = $p->twilightDip ? $dip : 0.0;
+        $horizon = -0.833 - $dip;
         $sunrise = $event($horizon, -1, $noon - 6.0);
         $sunset = $event($horizon, 1, $noon + 6.0);
         if ($sunrise === null || $sunset === null) { $sunrise = null; $sunset = null; }
@@ -243,15 +250,15 @@ class PrayerEngine {
         };
 
         // Fajr
-        $fajr = $event(-$p->fajrAngle, -1, $noon - 7.0);
-        $port = $portion($p->fajrAngle);
+        $fajr = $event(-($p->fajrAngle + $tw), -1, $noon - 7.0);
+        $port = $portion($p->fajrAngle + $tw);
         if ($port !== null && ($fajr === null || $sunrise - $fajr > $port)) $fajr = $sunrise - $port;
 
         // Maghreb (au coucher, ou par angle pour les méthodes chiites)
         $maghrib = $sunset;
         if ($p->maghribAngle !== null) {
-            $maghrib = $event(-$p->maghribAngle, 1, $noon + 6.5);
-            $port = $portion($p->maghribAngle);
+            $maghrib = $event(-($p->maghribAngle + $tw), 1, $noon + 6.5);
+            $port = $portion($p->maghribAngle + $tw);
             if ($port !== null && ($maghrib === null || $maghrib - $sunset > $port)) $maghrib = $sunset + $port;
         }
 
@@ -260,7 +267,7 @@ class PrayerEngine {
         if ($p->ishaInterval !== null) {
             if ($maghrib !== null) $isha = $maghrib + ($p->maghribBuffer + $p->ishaInterval) / 60.0;
         } else {
-            $ishaAngle = $p->ishaAngle ?? 18.0;
+            $ishaAngle = ($p->ishaAngle ?? 18.0) + $tw;
             $isha = $event(-$ishaAngle, 1, $noon + 7.0);
             $port = $portion($ishaAngle);
             if ($port !== null && ($isha === null || $isha - $sunset > $port)) $isha = $sunset + $port;

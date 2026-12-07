@@ -1,0 +1,13 @@
+{
+    "name": "chaabaniatef/islamic-prayer-times-engine",
+    "description": "Dependency-free Islamic prayer times calculator (24 methods, IANA time zones, high latitudes, altitude).",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["islam", "prayer", "salat", "adhan", "prayer-times"],
+    "require": {
+        "php": ">=8.0"
+    },
+    "autoload": {
+        "files": ["src/PrayerEngine.php"]
+    }
+}

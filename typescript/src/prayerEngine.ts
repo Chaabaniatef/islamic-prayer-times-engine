@@ -39,6 +39,8 @@ export interface Parameters {
   maghribAngle?: number | null; // méthodes chiites (Tehran 4,5°, Jafari 4°)
   midnightMode?: 'standard' | 'jafari';
   rounding?: Rounding;
+  twilightDip?: boolean; // l'altitude abaisse aussi les angles de Fajr/Icha (pratique de l'INM)
+  elevationRef?: number; // altitude (m) déjà prise en compte par les marges du préréglage
 }
 
 export interface EngineOptions {
@@ -55,7 +57,9 @@ export const Presets: Record<string, Parameters> = {
   // Tunisie : aligné sur l'Institut National de la Météorologie (meteo.tn).
   // Dohr = midi solaire + 7 min ; Maghreb = coucher + 2,5 min ; les demi-minutes de Fajr (-0,5)
   // et d'Icha (+0,5) reproduisent l'arrondi de l'INM.
-  TUNISIA: P(18.0, 18.0, null, { dhuhrBuffer: 7, maghribBuffer: 2.5, fajrBuffer: -0.5, ishaBuffer: 0.5 }),
+  // Marges calées sur Tunis (12 m) ; au-dessus, l'INM abaisse l'horizon ET les angles de
+  // Fajr/Icha de 0,0347 x (racine(h) - racine(12)) degrés : passer l'option elevation.
+  TUNISIA: P(18.0, 18.0, null, { dhuhrBuffer: 7, maghribBuffer: 2.5, fajrBuffer: -0.5, ishaBuffer: 0.5, twilightDip: true, elevationRef: 12 }),
   UMM_AL_QURA: P(18.5, null, 90),
   UMM_AL_QURA_RAMADAN: P(18.5, null, 120),
   EGYPT: P(19.5, 17.5),
@@ -224,7 +228,10 @@ export class PrayerEngine {
     const noon = noonAt(noonAt(12.0));
 
     // Lever et coucher : -0,833° (réfraction + demi-diamètre), abaissé avec l'altitude
-    const horizon = -0.833 - 0.0347 * Math.sqrt(this.elevation);
+    // dip : abaissement de l'horizon dû à l'altitude, au-delà de l'altitude de référence
+    const dip = 0.0347 * Math.max(0, Math.sqrt(this.elevation) - Math.sqrt(Math.max(0, p.elevationRef ?? 0)));
+    const tw = p.twilightDip ? dip : 0;
+    const horizon = -0.833 - dip;
     let sunrise = event(horizon, -1, noon - 6.0);
     let sunset = event(horizon, +1, noon + 6.0);
     if (sunrise === null || sunset === null) { sunrise = null; sunset = null; }
@@ -249,15 +256,15 @@ export class PrayerEngine {
     };
 
     // Fajr
-    let fajr = event(-p.fajrAngle, -1, noon - 7.0);
-    let port = portion(p.fajrAngle);
+    let fajr = event(-(p.fajrAngle + tw), -1, noon - 7.0);
+    let port = portion(p.fajrAngle + tw);
     if (port !== null && sunrise !== null && (fajr === null || sunrise - fajr > port)) fajr = sunrise - port;
 
     // Maghreb (au coucher, ou par angle pour les méthodes chiites)
     let maghrib: number | null = sunset;
     if (p.maghribAngle != null) {
-      maghrib = event(-p.maghribAngle, +1, noon + 6.5);
-      port = portion(p.maghribAngle);
+      maghrib = event(-(p.maghribAngle + tw), +1, noon + 6.5);
+      port = portion(p.maghribAngle + tw);
       if (port !== null && sunset !== null && (maghrib === null || maghrib - sunset > port)) maghrib = sunset + port;
     }
 
@@ -266,7 +273,7 @@ export class PrayerEngine {
     if (p.ishaInterval !== null) {
       if (maghrib !== null) isha = maghrib + ((p.maghribBuffer ?? 0) + p.ishaInterval) / 60.0;
     } else {
-      const ishaAngle = p.ishaAngle ?? 18.0;
+      const ishaAngle = (p.ishaAngle ?? 18.0) + tw;
       isha = event(-ishaAngle, +1, noon + 7.0);
       port = portion(ishaAngle);
       if (port !== null && sunset !== null && (isha === null || isha - sunset > port)) isha = sunset + port;
