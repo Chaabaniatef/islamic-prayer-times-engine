@@ -1,3 +1,11 @@
+// Package prayer calcule les horaires de prière islamiques.
+//
+// Sources des paramètres :
+//   - angles : API AlAdhan, https://api.aladhan.com/v1/methods
+//   - marges (décalages) : celles publiées par AlAdhan pour chaque méthode
+//     (ex. Maroc Dohr +5 / Maghreb +5 ; Diyanet Chourouk -7, Dohr +5, Asr +4, Maghreb +7)
+//   - Tunisie : aligné sur l'INM (meteo.tn)
+//   - formules : praytimes.org/calculation (USNO, -0,833°, hautes latitudes, minuit)
 package prayer
 
 import (
@@ -15,52 +23,97 @@ const (
 	LangFrench  Language = "fr"
 )
 
+// HighLatRule : règles pour les hautes latitudes (praytimes.org).
+type HighLatRule string
+
+const (
+	HighLatNone          HighLatRule = "none"
+	HighLatAngleBased    HighLatRule = "angle_based"
+	HighLatOneSeventh    HighLatRule = "one_seventh"
+	HighLatMiddleOfNight HighLatRule = "middle_of_night"
+)
+
+// Rounding : nearest (minute la plus proche), up, down, ou safe
+// (Imsak et Chourouk vers le bas, le reste vers le haut).
+type Rounding string
+
+const (
+	RoundNearest Rounding = "nearest"
+	RoundUp      Rounding = "up"
+	RoundDown    Rounding = "down"
+	RoundSafe    Rounding = "safe"
+)
+
+// Parameters décrit une méthode de calcul. Les marges sont en minutes (fractions autorisées).
 type Parameters struct {
 	FajrAngle     float64
-	IshaAngle     *float64
-	IshaInterval  *int
-	AsrFactor     int
-	DhuhrBuffer   float64 // minutes (fractions autorisées)
+	IshaAngle     *float64 // nil si l'Icha est donné par IshaInterval
+	IshaInterval  *float64 // minutes après le Maghreb
+	AsrFactor     int      // 1 : Maliki/Shafi'i/Hanbali, 2 : Hanafi
+	DhuhrBuffer   float64
 	MaghribBuffer float64
 	FajrBuffer    float64
 	IshaBuffer    float64
+	SunriseBuffer float64
+	AsrBuffer     float64
+	MaghribAngle  *float64 // méthodes chiites (Tehran 4,5°, Jafari 4°)
+	MidnightMode  string   // "standard" (défaut) ou "jafari"
+	Rounding      Rounding // "" = nearest
 }
 
 func ptrFloat(f float64) *float64 { return &f }
-func ptrInt(i int) *int           { return &i }
 
+// PresetTunisia est aligné sur l'Institut National de la Météorologie (meteo.tn) :
+// Dohr = midi solaire + 7 min ; Maghreb = coucher + 2,5 min ; les demi-minutes de
+// Fajr (-0,5) et d'Icha (+0,5) reproduisent l'arrondi de l'INM.
 var (
-	// PresetTunisia est aligné sur l'Institut National de la Météorologie (meteo.tn) :
-	// Dohr = midi solaire + 7 min ; Maghreb = coucher + 2,5 min ; les demi-minutes de
-	// Fajr (-0,5) et d'Icha (+0,5) reproduisent l'arrondi de l'INM.
-	PresetTunisia          = Parameters{18.0, ptrFloat(18.0), nil, 1, 7, 2.5, -0.5, 0.5}
-	PresetUmmAlQura        = Parameters{18.5, nil, ptrInt(90), 1, 2, 1, 0, 0}
-	PresetUmmAlQuraRamadan = Parameters{18.5, nil, ptrInt(120), 1, 2, 1, 0, 0}
-	PresetEgypt            = Parameters{19.5, ptrFloat(17.5), nil, 1, 3, 2, 0, 0}
-	PresetMorocco          = Parameters{19.0, ptrFloat(17.0), nil, 1, 5, 3, 0, 0}
-	PresetAlgeria          = Parameters{18.0, ptrFloat(17.0), nil, 1, 3, 2, 0, 0}
-	PresetHanafi           = Parameters{18.0, ptrFloat(18.0), nil, 2, 3, 2, 0, 0}
-	PresetMWL              = Parameters{18.0, ptrFloat(17.0), nil, 1, 1, 1, 0, 0}
+	PresetTunisia          = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(18), AsrFactor: 1, DhuhrBuffer: 7, MaghribBuffer: 2.5, FajrBuffer: -0.5, IshaBuffer: 0.5}
+	PresetUmmAlQura        = Parameters{FajrAngle: 18.5, IshaInterval: ptrFloat(90), AsrFactor: 1}
+	PresetUmmAlQuraRamadan = Parameters{FajrAngle: 18.5, IshaInterval: ptrFloat(120), AsrFactor: 1}
+	PresetEgypt            = Parameters{FajrAngle: 19.5, IshaAngle: ptrFloat(17.5), AsrFactor: 1}
+	PresetMorocco          = Parameters{FajrAngle: 19, IshaAngle: ptrFloat(17), AsrFactor: 1, DhuhrBuffer: 5, MaghribBuffer: 5}
+	PresetAlgeria          = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(17), AsrFactor: 1}
+	PresetKarachi          = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(18), AsrFactor: 1}
+	PresetHanafi           = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(18), AsrFactor: 2} // Karachi + Asr hanafite
+	PresetMWL              = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(17), AsrFactor: 1}
+	PresetISNA             = Parameters{FajrAngle: 15, IshaAngle: ptrFloat(15), AsrFactor: 1}
+	PresetDiyanet          = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(17), AsrFactor: 1, DhuhrBuffer: 5, MaghribBuffer: 7, SunriseBuffer: -7, AsrBuffer: 4}
+	PresetUOIF             = Parameters{FajrAngle: 12, IshaAngle: ptrFloat(12), AsrFactor: 1}
+	PresetDubai            = Parameters{FajrAngle: 18.2, IshaAngle: ptrFloat(18.2), AsrFactor: 1, DhuhrBuffer: 3, MaghribBuffer: 3}
+	PresetGulf             = Parameters{FajrAngle: 19.5, IshaInterval: ptrFloat(90), AsrFactor: 1}
+	PresetKuwait           = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(17.5), AsrFactor: 1}
+	PresetQatar            = Parameters{FajrAngle: 18, IshaInterval: ptrFloat(90), AsrFactor: 1}
+	PresetSingapore        = Parameters{FajrAngle: 20, IshaAngle: ptrFloat(18), AsrFactor: 1}
+	PresetJAKIM            = Parameters{FajrAngle: 20, IshaAngle: ptrFloat(18), AsrFactor: 1}
+	PresetKemenag          = Parameters{FajrAngle: 20, IshaAngle: ptrFloat(18), AsrFactor: 1}
+	PresetRussia           = Parameters{FajrAngle: 16, IshaAngle: ptrFloat(15), AsrFactor: 1}
+	PresetJordan           = Parameters{FajrAngle: 18, IshaAngle: ptrFloat(18), AsrFactor: 1, MaghribBuffer: 5}
+	PresetPortugal         = Parameters{FajrAngle: 18, IshaInterval: ptrFloat(77), AsrFactor: 1, MaghribBuffer: 3}
+	PresetTehran           = Parameters{FajrAngle: 17.7, IshaAngle: ptrFloat(14), AsrFactor: 1, MaghribAngle: ptrFloat(4.5), MidnightMode: "jafari"}
+	PresetJafari           = Parameters{FajrAngle: 16, IshaAngle: ptrFloat(14), AsrFactor: 1, MaghribAngle: ptrFloat(4), MidnightMode: "jafari"}
 )
 
+// PrayerEngine : HighLatRule, Elevation (mètres), AsrFactor (0 = celui du préréglage)
+// et ImsakMinutes (Imsak = Fajr - ImsakMinutes) peuvent être modifiés après NewPrayerEngine.
 type PrayerEngine struct {
-	Params Parameters
-	Lang   Language
+	Params       Parameters
+	Lang         Language
+	HighLatRule  HighLatRule
+	Elevation    float64
+	AsrFactor    int
+	ImsakMinutes float64
 }
 
 func NewPrayerEngine(params Parameters, lang Language) *PrayerEngine {
-	return &PrayerEngine{Params: params, Lang: lang}
+	return &PrayerEngine{Params: params, Lang: lang, HighLatRule: HighLatAngleBased, ImsakMinutes: 10}
 }
 
 func rad(deg float64) float64 { return deg * math.Pi / 180.0 }
 func deg(rad float64) float64 { return rad * 180.0 / math.Pi }
 
-func julianDate(t time.Time) float64 {
-	year := t.Year()
-	month := int(t.Month())
-	day := t.Day()
+func julianDate(year, month, day int) float64 {
 	if month <= 2 {
-		year -= 1
+		year--
 		month += 12
 	}
 	a := math.Floor(float64(year) / 100.0)
@@ -97,38 +150,56 @@ func hourAngle(lat, decl, altitude float64) (float64, bool) {
 	return deg(math.Acos(cosH)), true
 }
 
-func formatTime(hours float64) string {
-	hNorm := math.Mod(math.Mod(hours, 24.0)+24.0, 24.0)
-	h := int(math.Floor(hNorm))
-	m := int(math.Round((hNorm - float64(h)) * 60.0))
-	if m == 60 {
-		h = (h + 1) % 24
-		m = 0
+func formatTime(hours float64, mode Rounding) string {
+	minutes := math.Mod(math.Mod(hours, 24.0)+24.0, 24.0) * 60.0
+	const eps = 1e-9
+	var m int
+	switch mode {
+	case RoundUp:
+		m = int(math.Ceil(minutes - eps))
+	case RoundDown:
+		m = int(math.Floor(minutes + eps))
+	default:
+		m = int(math.Floor(minutes + 0.5))
 	}
-	return fmt.Sprintf("%02d:%02d", h, m)
+	m = ((m % 1440) + 1440) % 1440
+	return fmt.Sprintf("%02d:%02d", m/60, m%60)
+}
+
+func (pe *PrayerEngine) roundMode(key string) Rounding {
+	switch pe.Params.Rounding {
+	case RoundSafe:
+		if key == "imsak" || key == "sunrise" {
+			return RoundDown
+		}
+		return RoundUp
+	case RoundUp, RoundDown:
+		return pe.Params.Rounding
+	}
+	return RoundNearest
 }
 
 var labelsByLang = map[Language]map[string]string{
-	LangEnglish: {"fajr": "Fajr", "sunrise": "Sunrise", "dhuhr": "Dhuhr", "asr": "Asr", "maghrib": "Maghrib", "isha": "Isha"},
-	LangArabic:  {"fajr": "الفجر", "sunrise": "الشروق", "dhuhr": "الظهر", "asr": "العصر", "maghrib": "المغرب", "isha": "العشاء"},
-	LangFrench:  {"fajr": "Fajr (Sobh)", "sunrise": "Chourouk", "dhuhr": "Dohr", "asr": "Asr", "maghrib": "Maghreb", "isha": "Icha"},
+	LangEnglish: {"imsak": "Imsak", "fajr": "Fajr", "sunrise": "Sunrise", "dhuhr": "Dhuhr", "asr": "Asr", "maghrib": "Maghrib", "isha": "Isha", "midnight": "Midnight"},
+	LangArabic:  {"imsak": "الإمساك", "fajr": "الفجر", "sunrise": "الشروق", "dhuhr": "الظهر", "asr": "العصر", "maghrib": "المغرب", "isha": "العشاء", "midnight": "منتصف الليل"},
+	LangFrench:  {"imsak": "Imsak", "fajr": "Fajr (Sobh)", "sunrise": "Chourouk", "dhuhr": "Dohr", "asr": "Asr", "maghrib": "Maghreb", "isha": "Icha", "midnight": "Minuit"},
 }
 
-var prayerOrder = []string{"fajr", "sunrise", "dhuhr", "asr", "maghrib", "isha"}
+var prayerOrder = []string{"imsak", "fajr", "sunrise", "dhuhr", "asr", "maghrib", "isha", "midnight"}
 
 // PrayerTime est un horaire. Valid vaut false (et Time "") quand l'heure
 // n'existe pas ce jour-là (régions polaires).
 type PrayerTime struct {
-	Key   string // fajr, sunrise, dhuhr, asr, maghrib, isha
+	Key   string // imsak, fajr, sunrise, dhuhr, asr, maghrib, isha, midnight
 	Name  string // libellé dans la langue choisie
 	Time  string // HH:MM
 	Valid bool
 }
 
-// Times est la liste ordonnée des horaires (Fajr -> Icha).
+// Times est la liste ordonnée des horaires (Imsak -> Minuit).
 type Times []PrayerTime
 
-// Get renvoie l'horaire d'une clé (fajr, sunrise, dhuhr, asr, maghrib, isha).
+// Get renvoie l'horaire d'une clé (imsak, fajr, sunrise, dhuhr, asr, maghrib, isha, midnight).
 func (t Times) Get(key string) (PrayerTime, bool) {
 	for _, p := range t {
 		if p.Key == key {
@@ -138,7 +209,7 @@ func (t Times) Get(key string) (PrayerTime, bool) {
 	return PrayerTime{}, false
 }
 
-// Map renvoie les horaires sous forme de map libellé -> HH:MM (ancien format, sans ordre).
+// Map renvoie les horaires sous forme de map libellé -> HH:MM (sans ordre).
 func (t Times) Map() map[string]string {
 	m := make(map[string]string, len(t))
 	for _, p := range t {
@@ -159,29 +230,42 @@ func (t Times) String() string {
 	return strings.Join(parts, "\n")
 }
 
-// Calculate renvoie les horaires dans l'ordre. Une heure qui n'existe pas ce jour-là
-// (régions polaires) a Valid = false. Si l'angle de Fajr/Icha n'est jamais atteint
-// (été en haute latitude), règle « angle-based » : fraction angle/60 de la nuit
-// avant le lever / après le coucher.
+// UTCOffset renvoie le décalage UTC (heures) d'un fuseau IANA (ex. "Africa/Tunis")
+// à midi local du jour donné : l'heure d'été est prise en compte.
+func UTCOffset(zone string, year int, month time.Month, day int) (float64, error) {
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return 0, err
+	}
+	_, off := time.Date(year, month, day, 12, 0, 0, 0, loc).Zone()
+	return float64(off) / 3600.0, nil
+}
+
+// CalculateInZone calcule avec un fuseau IANA (ex. "Africa/Tunis"), heure d'été comprise.
+func (pe *PrayerEngine) CalculateInZone(lat, lng float64, zone string, targetDate time.Time) (Times, error) {
+	tz, err := UTCOffset(zone, targetDate.Year(), targetDate.Month(), targetDate.Day())
+	if err != nil {
+		return nil, err
+	}
+	return pe.Calculate(lat, lng, tz, targetDate), nil
+}
+
+// Calculate renvoie les horaires dans l'ordre (Imsak -> Minuit), tz étant le décalage UTC
+// en heures. Une heure qui n'existe pas ce jour-là (régions polaires) a Valid = false.
 func (pe *PrayerEngine) Calculate(lat, lng, tz float64, targetDate time.Time) Times {
-	jd := julianDate(targetDate) // 0h UT du jour demandé
+	jd := julianDate(targetDate.Year(), int(targetDate.Month()), targetDate.Day()) // 0h UT
 	p := pe.Params
 	coords := func(t float64) (float64, float64) { return sunCoords(jd + (t-tz)/24.0) }
 	noonAt := func(t float64) float64 {
 		_, eqt := coords(t)
 		return 12.0 + tz - (lng / 15.0) - (eqt / 60.0)
 	}
-	// event renvoie l'heure où le soleil atteint la hauteur donnée par altitude(decl)
-	// (direction -1 : matin, +1 : soir). Deux itérations : la position du soleil est
-	// recalculée à l'heure de l'évènement.
-	event := func(altitude func(decl float64) (float64, bool), direction, guess float64) (float64, bool) {
+	// event renvoie l'heure où le soleil atteint la hauteur alt (direction -1 : matin,
+	// +1 : soir). Deux itérations : la position du soleil est recalculée à l'heure de l'évènement.
+	event := func(alt, direction, guess float64) (float64, bool) {
 		t := guess
 		for i := 0; i < 2; i++ {
 			decl, eqt := coords(t)
-			alt, ok := altitude(decl)
-			if !ok {
-				return 0, false
-			}
 			h, ok := hourAngle(lat, decl, alt)
 			if !ok {
 				return 0, false
@@ -190,54 +274,108 @@ func (pe *PrayerEngine) Calculate(lat, lng, tz float64, targetDate time.Time) Ti
 		}
 		return t, true
 	}
-	fixed := func(a float64) func(float64) (float64, bool) {
-		return func(float64) (float64, bool) { return a, true }
-	}
 
 	noon := noonAt(noonAt(12.0))
 	values := map[string]float64{"dhuhr": noon + p.DhuhrBuffer/60.0}
 
-	sunrise, okRise := event(fixed(-0.833), -1, noon-6.0)
-	sunset, okSet := event(fixed(-0.833), +1, noon+6.0)
+	// Lever et coucher : -0,833° (réfraction + demi-diamètre), abaissé avec l'altitude
+	horizon := -0.833 - 0.0347*math.Sqrt(math.Max(0, pe.Elevation))
+	sunrise, okRise := event(horizon, -1, noon-6.0)
+	sunset, okSet := event(horizon, +1, noon+6.0)
 	okSun := okRise && okSet
 	var night float64
 	if okSun {
 		night = 24.0 - (sunset - sunrise)
-		values["sunrise"] = sunrise
-		values["maghrib"] = sunset + p.MaghribBuffer/60.0
+		values["sunrise"] = sunrise + p.SunriseBuffer/60.0
 	}
 
-	// Asr ; deltaPhi >= 90 : le soleil ne se lève pas (nuit polaire), pas d'Asr
-	asrAlt := func(decl float64) (float64, bool) {
+	// Asr : ombre = facteur x objet + ombre de midi. Comme pour les autres heures, la
+	// déclinaison est recalculée à l'heure de l'Asr (deux itérations).
+	asrFactor := pe.AsrFactor
+	if asrFactor == 0 {
+		asrFactor = p.AsrFactor
+	}
+	asr, okAsr := noon+3.0, true
+	for i := 0; i < 2 && okAsr; i++ {
+		decl, eqt := coords(asr)
 		deltaPhi := math.Abs(lat - decl)
-		if deltaPhi >= 90.0 {
+		if deltaPhi >= 90.0 { // nuit polaire
+			okAsr = false
+			break
+		}
+		var h float64
+		h, okAsr = hourAngle(lat, decl, deg(math.Atan(1.0/(float64(asrFactor)+math.Tan(rad(deltaPhi))))))
+		asr = 12.0 + tz - (lng / 15.0) - (eqt / 60.0) + h/15.0
+	}
+	if okAsr {
+		values["asr"] = asr + p.AsrBuffer/60.0
+	}
+
+	portion := func(angle float64) (float64, bool) {
+		if !okSun || pe.HighLatRule == HighLatNone || pe.HighLatRule == "" {
+			if pe.HighLatRule == "" && okSun {
+				return angle / 60.0 * night, true
+			}
 			return 0, false
 		}
-		return deg(math.Atan(1.0 / (float64(p.AsrFactor) + math.Tan(rad(deltaPhi))))), true
-	}
-	if asr, ok := event(asrAlt, +1, noon+3.0); ok {
-		values["asr"] = asr
+		switch pe.HighLatRule {
+		case HighLatOneSeventh:
+			return night / 7.0, true
+		case HighLatMiddleOfNight:
+			return night / 2.0, true
+		}
+		return angle / 60.0 * night, true
 	}
 
-	if fajr, ok := event(fixed(-p.FajrAngle), -1, noon-7.0); ok {
+	// Fajr
+	fajr, okF := event(-p.FajrAngle, -1, noon-7.0)
+	if port, ok := portion(p.FajrAngle); ok && (!okF || sunrise-fajr > port) {
+		fajr, okF = sunrise-port, true
+	}
+	if okF {
 		values["fajr"] = fajr + p.FajrBuffer/60.0
-	} else if okSun {
-		values["fajr"] = sunrise - (p.FajrAngle/60.0)*night + p.FajrBuffer/60.0
+		values["imsak"] = values["fajr"] - pe.ImsakMinutes/60.0
 	}
 
+	// Maghreb (au coucher, ou par angle pour les méthodes chiites)
+	maghrib, okM := sunset, okSun
+	if p.MaghribAngle != nil {
+		maghrib, okM = event(-*p.MaghribAngle, +1, noon+6.5)
+		if port, ok := portion(*p.MaghribAngle); ok && (!okM || maghrib-sunset > port) {
+			maghrib, okM = sunset+port, true
+		}
+	}
+	if okM {
+		values["maghrib"] = maghrib + p.MaghribBuffer/60.0
+	}
+
+	// Icha
 	if p.IshaInterval != nil {
-		if mg, ok := values["maghrib"]; ok {
-			values["isha"] = mg + float64(*p.IshaInterval)/60.0
+		if okM {
+			values["isha"] = maghrib + (p.MaghribBuffer+*p.IshaInterval)/60.0 + p.IshaBuffer/60.0
 		}
 	} else {
 		ishaAngle := 18.0
 		if p.IshaAngle != nil {
 			ishaAngle = *p.IshaAngle
 		}
-		if isha, ok := event(fixed(-ishaAngle), +1, noon+7.0); ok {
+		isha, okI := event(-ishaAngle, +1, noon+7.0)
+		if port, ok := portion(ishaAngle); ok && (!okI || isha-sunset > port) {
+			isha, okI = sunset+port, true
+		}
+		if okI {
 			values["isha"] = isha + p.IshaBuffer/60.0
-		} else if okSun {
-			values["isha"] = sunset + (ishaAngle/60.0)*night + p.IshaBuffer/60.0
+		}
+	}
+
+	// Minuit : milieu coucher -> lever (standard) ou coucher -> Fajr (jafari)
+	if okSun {
+		if p.MidnightMode == "jafari" {
+			if okF {
+				values["midnight"] = sunset + (fajr+24.0-sunset)/2.0
+			}
+		} else {
+			values["midnight"] = sunset + night/2.0
 		}
 	}
 
@@ -249,7 +387,7 @@ func (pe *PrayerEngine) Calculate(lat, lng, tz float64, targetDate time.Time) Ti
 	for _, k := range prayerOrder {
 		pt := PrayerTime{Key: k, Name: labels[k]}
 		if v, ok := values[k]; ok {
-			pt.Time = formatTime(v)
+			pt.Time = formatTime(v, pe.roundMode(k))
 			pt.Valid = true
 		}
 		out = append(out, pt)
